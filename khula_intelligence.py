@@ -10,7 +10,6 @@ import streamlit as st
 
 from khula_advisory_core import (
     affordable_units,
-    bank_snapshot_fresh,
     allocation_amounts,
     illustrative_allocation,
     no_growth_projection,
@@ -23,7 +22,7 @@ from khula_market_data import (
     fetch_quote,
     market_configured,
 )
-from khula_member_services import latest_club_balance
+from khula_member_services import latest_club_balance, club_balance_hold_reason
 from khula_utils import get_ai_context, track_feature_usage
 
 
@@ -39,11 +38,9 @@ def _cached_fx(currency):
 
 def _balance_summary():
     snap = latest_club_balance()
-    if not snap:
-        st.warning(
-            "No club bank balance has been reconciled in the app. "
-            "We cannot infer available savings from member deposits or investment values."
-        )
+    hold_reason = club_balance_hold_reason(snap)
+    if hold_reason:
+        st.warning(hold_reason)
         return None
     st.metric("Available for discussion (after reserved funds)", f"R{snap['available']:,.2f}")
     st.caption(
@@ -51,13 +48,6 @@ def _balance_summary():
         + snap["as_of"]
         + ". NOT a live bank balance and not independent audit confirmation."
     )
-    if not bank_snapshot_fresh(snap["as_of"]):
-        st.error(
-            "The bank snapshot is older than 14 days or has an invalid date. "
-            "Available savings and affordability scenarios are disabled until "
-            "an administrator checks a recent club bank statement."
-        )
-        return None
     return snap
 
 

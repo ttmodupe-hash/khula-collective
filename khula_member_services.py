@@ -8,10 +8,11 @@ import hashlib
 import os
 import re
 import sqlite3
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import InvalidOperation
 from urllib.parse import urlparse
 
-from khula_advisory_core import zar, available_savings
+from khula_advisory_core import zar, available_savings, bank_snapshot_fresh
 from khula_compliance import ratified_constitution
 from khula_bank_import import (import_club_statement, unallocated_bank_credits,
                                attach_credit_to_claim, BankImportError)
@@ -123,6 +124,12 @@ def review_payment_claim(admin_id, claim_id, approve, evidence_checked, db_path=
     return True
 
 
+def club_statement_today(now=None):
+    """Statement dates use the club's South African business date."""
+    sast = timezone(timedelta(hours=2))
+    return (now or datetime.now(timezone.utc)).astimezone(sast).date()
+
+
 def save_club_balance(admin_id, balance, reserve, statement_date, reference, db_path=DB_PATH):
     """Admin-attested manual snapshot. NOT a live bank feed."""
     balance, reserve = zar(balance), zar(reserve)
@@ -135,7 +142,7 @@ def save_club_balance(admin_id, balance, reserve, statement_date, reference, db_
         when = date.fromisoformat(str(statement_date))
     except ValueError as exc:
         raise ValueError("Enter a valid statement date.") from exc
-    if when > date.today():
+    if when > club_statement_today():
         raise ValueError("Bank statement date cannot be in the future.")
     with sqlite3.connect(db_path) as conn:
         if not _admin(conn, admin_id):
@@ -150,24 +157,69 @@ def save_club_balance(admin_id, balance, reserve, statement_date, reference, db_
     return cursor.lastrowid
 
 
-def latest_club_balance(db_path=DB_PATH):
+def latest_club_balance(db_path=DB_PATH, *, today=None):
+    """Use the latest statement date, not upload order; never resolve a conflict by recency."""
+    today = today or club_statement_today()
+    latest_date = None
+    evidence = []
+    saw_invalid_date = False
     with sqlite3.connect(db_path) as conn:
-        row = conn.execute(
+        rows = conn.execute(
             "SELECT snapshot_id,balance_zar,reserved_zar,statement_date,source,created_at "
-            "FROM Club_Balance_Snapshots ORDER BY snapshot_id DESC LIMIT 1"
-        ).fetchone()
-    if not row:
-        return None
+            "FROM Club_Balance_Snapshots ORDER BY statement_date DESC, snapshot_id DESC"
+        )
+        for row in rows:
+            try:
+                when = date.fromisoformat(row[3])
+            except (ValueError, TypeError):
+                saw_invalid_date = True
+                continue
+            if when > today or when.isoformat() != row[3]:
+                saw_invalid_date = True
+                continue
+            if latest_date is not None and when != latest_date:
+                break
+            latest_date = when
+            evidence.append(row)
+    if not evidence:
+        return {"status": "invalid", "as_of": None, "available": None} if saw_invalid_date else None
+
+    as_of = latest_date.isoformat()
+    try:
+        figures = {(zar(row[1]), zar(row[2])) for row in evidence}
+        if any(min(pair) < 0 for pair in figures):
+            raise ValueError("Negative attested amount")
+    except (ValueError, InvalidOperation):
+        return {"status": "invalid", "as_of": as_of, "available": None}
+    if len(figures) != 1:
+        return {"status": "conflict", "as_of": as_of, "available": None}
+
+    cash, reserved = next(iter(figures))
+    snapshot_id, _, _, _, source, recorded_at = evidence[0]
+    fresh = bank_snapshot_fresh(as_of, today=today)
     return {
-        "snapshot_id": row[0],
-        "cash": zar(row[1]),
-        "reserved": zar(row[2]),
-        "as_of": row[3],
-        "source": row[4],
-        "recorded_at": row[5],
-        "available": available_savings(row[1], row[2]),
+        "status": "fresh" if fresh else "stale",
+        "snapshot_id": snapshot_id,
+        "cash": cash,
+        "reserved": reserved,
+        "as_of": as_of,
+        "source": source,
+        "recorded_at": recorded_at,
+        "available": available_savings(cash, reserved) if fresh else None,
         "is_live_bank_data": False,
     }
+
+
+def club_balance_hold_reason(snapshot):
+    if snapshot is None:
+        return "No administrator-attested club bank statement is on record."
+    if snapshot["status"] == "conflict":
+        return f"Attestations disagree for {snapshot['as_of']}. Planning cash is withheld until the treasurer reconciles the evidence."
+    if snapshot["status"] == "invalid":
+        return "Recorded bank evidence could not be validated. Planning cash is withheld."
+    if snapshot["status"] == "stale":
+        return f"The statement dated {snapshot['as_of']} is more than 14 days old. Planning cash is withheld."
+    return None
 
 
 def current_constitution():
@@ -394,10 +446,13 @@ def render_club_goals():
     import streamlit as st
     st.title("🎯 Collective Savings Goals")
     snap = latest_club_balance()
-    if not snap:
-        st.warning("No admin-attested club bank balance yet. Target progress cannot be calculated reliably.")
+    unavailable = club_balance_hold_reason(snap)
+    if unavailable:
+        st.warning(unavailable)
     else:
-        st.caption("Based on a MANUAL administrator-attested bank snapshot as of " + snap["as_of"])
+        st.caption("Shared club cash after recorded reserves as of "
+                   + snap["as_of"] + f": R{snap['available']:,.2f}. This is not allocated to any goal.")
+    st.caption("Targets only. No funded percentage is shown without an approved allocation.")
     with sqlite3.connect(DB_PATH) as conn:
         goals = conn.execute(
             "SELECT name,target_zar,target_date FROM Savings_Goals ORDER BY goal_id DESC"
@@ -406,12 +461,7 @@ def render_club_goals():
         st.subheader(name)
         if due:
             st.caption("Target date: " + due)
-        if snap:
-            achieved = min(1.0, float(snap["cash"]) / target) if target > 0 else 0
-            st.progress(achieved)
-            st.write(f"R{snap['cash']:,.2f} of R{target:,.2f} (club cash, not investment NAV)")
-        else:
-            st.write(f"Target R{target:,.2f}")
+        st.write(f"Target R{target:,.2f}")
     if st.session_state.role == "admin":
         with st.expander("Create a goal"):
             with st.form("new_savings_goal"):
@@ -435,14 +485,19 @@ def render_admin_reconciliation():
     st.title("🏦 Reconciliation & Payment Review")
     st.warning("Manual administrator evidence only. This does NOT authenticate against FNB or any other bank.")
     last = latest_club_balance()
-    if last:
-        st.metric("Last recorded club cash", f"R{last['cash']:,.2f}")
+    if last and last["status"] in ("fresh", "stale"):
+        st.metric("Recorded club cash", f"R{last['cash']:,.2f}")
         st.caption("As of " + last["as_of"] + "; manually attested, not live bank verified")
-        st.write(f"Less reserved: R{last['reserved']:,.2f}; scenario available: R{last['available']:,.2f}")
+        st.write(f"Recorded reserves: R{last['reserved']:,.2f}")
+    unavailable = club_balance_hold_reason(last)
+    if unavailable:
+        st.warning(unavailable)
+    else:
+        st.write(f"Planning cash after reserves: R{last['available']:,.2f}")
     with st.form("bank_balance_attestation"):
         balance = st.number_input("Club bank balance (ZAR)", min_value=0.0, step=100.0)
         reserve = st.number_input("Committed/reserved amount (ZAR)", min_value=0.0, step=100.0)
-        statement_date = st.date_input("Actual bank statement date", max_value=date.today())
+        statement_date = st.date_input("Actual bank statement date", max_value=club_statement_today())
         reference = st.text_input("Statement/ledger reference (not an account number)")
         checked = st.checkbox("I reviewed the club's actual bank record and understand this is a manual attestation.")
         if st.form_submit_button("Record snapshot"):

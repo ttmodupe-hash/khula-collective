@@ -141,8 +141,10 @@ class FinancialWorkflowTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             save_club_balance(self.member, 10000, 3000, "2026-10-25", "BANKREF-1", self.db)
         save_club_balance(self.admin, 10000, 3000, "2026-10-25", "BANKREF-1", self.db)
-        self.assertEqual(latest_club_balance(self.db)["available"], 7000)
-        self.assertFalse(latest_club_balance(self.db)["is_live_bank_data"])
+        snapshot = latest_club_balance(self.db, today=date(2026, 10, 25))
+        self.assertEqual(snapshot["status"], "fresh")
+        self.assertEqual(snapshot["available"], 7000)
+        self.assertFalse(snapshot["is_live_bank_data"])
 
     def test_only_admin_sets_member_target_and_goals(self):
         with self.assertRaises(PermissionError):

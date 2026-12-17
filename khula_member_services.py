@@ -132,10 +132,16 @@ def club_statement_today(now=None):
 
 def save_club_balance(admin_id, balance, reserve, statement_date, reference, db_path=DB_PATH):
     """Admin-attested manual snapshot. NOT a live bank feed."""
+    if balance is None or isinstance(balance, str) and not balance.strip():
+        raise ValueError("Enter the actual bank balance; enter 0.00 if it was zero.")
+    if reserve is None or isinstance(reserve, str) and not reserve.strip():
+        raise ValueError("Enter the actual reserve; enter 0.00 if there was no reserve.")
+    if statement_date is None or isinstance(statement_date, str) and not statement_date.strip():
+        raise ValueError("Select the actual bank statement date.")
     balance, reserve = zar(balance), zar(reserve)
     if balance < 0 or reserve < 0 or balance > 10000000000 or reserve > 10000000000:
         raise ValueError("Invalid balance/reserve.")
-    reference = str(reference).strip()
+    reference = reference.strip() if isinstance(reference, str) else ""
     if len(reference) < 4 or len(reference) > 100:
         raise ValueError("Enter a statement reference (avoid account numbers).")
     try:
@@ -477,6 +483,33 @@ def render_club_goals():
                         st.error(str(exc))
 
 
+def _render_bank_balance_attestation(st):
+    with st.form("bank_balance_attestation", clear_on_submit=True):
+        balance = st.number_input(
+            "Club bank balance (ZAR)", min_value=0.0, value=None, step=0.01,
+            placeholder="Enter actual amount",
+        )
+        reserve = st.number_input(
+            "Committed/reserved amount (ZAR)", min_value=0.0, value=None, step=0.01,
+            placeholder="Enter 0.00 if none",
+        )
+        statement_date = st.date_input(
+            "Actual bank statement date", value=None, max_value=club_statement_today()
+        )
+        reference = st.text_input("Statement/ledger reference (not an account number)")
+        checked = st.checkbox("I reviewed the club's actual bank record and understand this is a manual attestation.")
+        if st.form_submit_button("Record snapshot"):
+            if not checked:
+                st.error("Bank evidence review must be attested.")
+            else:
+                try:
+                    save_club_balance(st.session_state.user_id, balance, reserve, statement_date, reference)
+                    st.success("Manual bank snapshot saved and audit-logged.")
+                    st.rerun()
+                except (ValueError, PermissionError) as exc:
+                    st.error(str(exc))
+
+
 def render_admin_reconciliation():
     import streamlit as st
     if st.session_state.role != "admin":
@@ -494,22 +527,7 @@ def render_admin_reconciliation():
         st.warning(unavailable)
     else:
         st.write(f"Planning cash after reserves: R{last['available']:,.2f}")
-    with st.form("bank_balance_attestation"):
-        balance = st.number_input("Club bank balance (ZAR)", min_value=0.0, step=100.0)
-        reserve = st.number_input("Committed/reserved amount (ZAR)", min_value=0.0, step=100.0)
-        statement_date = st.date_input("Actual bank statement date", max_value=club_statement_today())
-        reference = st.text_input("Statement/ledger reference (not an account number)")
-        checked = st.checkbox("I reviewed the club's actual bank record and understand this is a manual attestation.")
-        if st.form_submit_button("Record snapshot"):
-            if not checked:
-                st.error("Bank evidence review must be attested.")
-            else:
-                try:
-                    save_club_balance(st.session_state.user_id, balance, reserve, statement_date.isoformat(), reference)
-                    st.success("Manual bank snapshot saved and audit-logged.")
-                    st.rerun()
-                except (ValueError, PermissionError) as exc:
-                    st.error(str(exc))
+    _render_bank_balance_attestation(st)
 
     with st.expander("Set member contribution targets (R300/R500 policy must be ratified)"):
         st.caption("The earlier Khula build used R300/month; v4 used R500. Confirm the club decision before setting targets.")

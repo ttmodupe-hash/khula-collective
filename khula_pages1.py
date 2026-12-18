@@ -1,13 +1,12 @@
 from khula_recovery import render_member_recovery
 from html import escape
-from khula_member_services import submit_payment_claim, latest_club_balance
+from khula_member_services import submit_payment_claim, latest_club_balance, club_balance_hold_reason
 from khula_security import register_member, registration_enabled, member_auth_state
 from khula_applications import request_membership, public_registration_enabled
 from khula_membership_receipts import render_receipt_lookup
 from khula_owner_access import render_owner_setup
 from khula_telemetry import note as telemetry_note, note_once, render_consent
 from khula_compliance import render_public_notice, onboarding_gate_status
-from khula_advisory_core import bank_snapshot_fresh
 from khula_config import *
 from khula_utils import *
 import hashlib
@@ -305,12 +304,12 @@ def render_dashboard():
     # Club bank balances are sourced separately from investment holdings
     # and ledger entries. Never add them together as "available savings".
     snapshot = latest_club_balance(DB_PATH)
-    if snapshot and bank_snapshot_fresh(snapshot["as_of"]):
+    if snapshot and snapshot["status"] == "fresh":
         snapshot_balance_label = f"R{snapshot['available']:,.0f}"
         bank_label = f"Manual bank snapshot: {snapshot['as_of']}"
     else:
         snapshot_balance_label = "Unverified"
-        bank_label = "No recent administrator-attested bank statement"
+        bank_label = club_balance_hold_reason(snapshot)
 
     # ── KPI Cards ───────────────────────────────────────────
     col1, col2, col3, col4 = st.columns(4)

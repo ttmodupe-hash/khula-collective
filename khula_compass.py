@@ -6,8 +6,8 @@ by adding member payment claims, investment valuations or projections.
 import sqlite3
 from datetime import date, datetime, timezone
 
-from khula_advisory_core import bank_snapshot_fresh, zar
-from khula_member_services import latest_club_balance
+from khula_advisory_core import zar
+from khula_member_services import latest_club_balance, club_balance_hold_reason
 
 
 def compass_snapshot(db_path, user_id):
@@ -60,7 +60,7 @@ def compass_snapshot(db_path, user_id):
             pending_claims = None
             pending_registrations = None
     snap = latest_club_balance(db_path=db_path)
-    bank_fresh = bool(snap and bank_snapshot_fresh(snap["as_of"]))
+    bank_fresh = bool(snap and snap["status"] == "fresh")
     return {
         "role": role,
         "own_name": own_name,
@@ -122,11 +122,9 @@ def render_compass():
 
     st.divider()
     st.subheader("Where does our cash figure come from?")
-    if not cash:
-        st.warning(
-            "The club has no bank-balance snapshot on record. Available cash "
-            "and investment capacity cannot be calculated."
-        )
+    hold_reason = club_balance_hold_reason(cash)
+    if not cash or cash["status"] in ("conflict", "invalid"):
+        st.warning(hold_reason)
     else:
         st.write("**Origin:** Administrator-attested club-bank statement; not a live FNB API connection.")
         st.write(f"**Statement date:** {cash['as_of']}")
@@ -139,10 +137,7 @@ def render_compass():
                 "reconciled investable cash or permission to buy an asset."
             )
         else:
-            st.warning(
-                "The manual bank snapshot is over 14 days old or invalid; "
-                "planning cash is withheld until the treasurer updates the evidence."
-            )
+            st.warning(hold_reason)
     if data["pending_own_claims"]:
         st.info(
             f"You have {data['pending_own_claims']} contribution claim(s) awaiting "

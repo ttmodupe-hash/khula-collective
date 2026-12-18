@@ -9,7 +9,6 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from khula_advisory_core import bank_snapshot_fresh
 from khula_compliance import onboarding_gate_status
 from khula_member_services import latest_club_balance
 
@@ -82,7 +81,7 @@ def launch_status(db_path, admin_id, *, env=None):
         "database_size_bytes": size,
         "bank_snapshot_exists": snap is not None,
         "bank_snapshot_fresh": bool(
-            snap and bank_snapshot_fresh(snap["as_of"])
+            snap and snap["status"] == "fresh"
         ),
         "cash_source": "manual_admin" if snap else "none",
         "registration_open": can_register,
